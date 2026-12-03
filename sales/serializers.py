@@ -132,11 +132,29 @@ class PaymentSerializer(serializers.ModelSerializer):
         fields = "__all__"
         read_only_fields = ["gateway", "card_last4", "message"]
 
+# Validate shipment details for each fulfilling warehouse.
+class ShipmentInputSerializer(serializers.Serializer):
+    warehouse_id = serializers.IntegerField(min_value=1)
+
+    carrier = serializers.CharField(
+        max_length=40
+    )
+
+    tracking_number = serializers.CharField(
+        max_length=60,
+        required=False,
+        allow_blank=True,
+        default=""
+    )
+
 
 class TransitionSerializer(serializers.Serializer):
     status = serializers.ChoiceField(choices=Order.Status.choices)
     note = serializers.CharField(max_length=255, required=False, allow_blank=True, default="")
-
+    shipments = ShipmentInputSerializer(
+        many=True,
+        required=False
+    )
 
 class PaySerializer(serializers.Serializer):
     """Either pass card details (processed by the configured gateway) or, for simulations, a forced outcome."""

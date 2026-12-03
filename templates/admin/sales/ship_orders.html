@@ -1,0 +1,39 @@
+{% extends "admin/base_site.html" %}
+
+{% block content %}
+
+<h1>Ship selected orders</h1>
+
+<p>Enter carrier and tracking details for each warehouse.</p>
+
+<form method="post">
+    {% csrf_token %}
+
+    {% for entry in entries %}
+    <fieldset class="module aligned">
+        <h2>
+            Order #{{ entry.order.id }} |
+            Warehouse #{{ entry.warehouse_id }}
+        </h2>
+
+        {{ entry.form.as_p }}
+    </fieldset>
+    {% endfor %}
+
+    {% for order in orders %}
+    <input type="hidden"
+           name="_selected_action"
+           value="{{ order.pk }}">
+    {% endfor %}
+
+    <input type="hidden"
+           name="action"
+           value="mark_shipped">
+
+    <input type="submit"
+           name="confirm"
+           value="Confirm shipment">
+
+</form>
+
+{% endblock %}

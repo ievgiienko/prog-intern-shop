@@ -5,7 +5,7 @@ from django.urls import reverse
 from rest_framework.test import APIClient
 
 from catalog.models import PriceHistory, Product, ProductVariant
-from sales.models import Cart, Order, OrderItem, ReturnRequest
+from sales.models import Cart, Order, OrderItem, ReturnRequest, Shipment
 
 pytestmark = pytest.mark.django_db
 
@@ -52,13 +52,57 @@ def test_admin_order_transitions(client, catalog, customer, staff):
     pay(order)
     client.force_login(staff)
     url = reverse("admin:sales_order_changelist")
-    client.post(url, {"action": "mark_shipped", "_selected_action": [order.id]}, follow=True)  # illegal from PAID
+
+    client.post(url, {
+        "action": "mark_shipped",
+        "_selected_action": [order.id],
+    }, follow=True)  # illegal from PAID
+
     order.refresh_from_db()
     assert order.status == "PAID"
-    for action in ("mark_processing", "mark_packed", "mark_shipped"):
-        client.post(url, {"action": action, "_selected_action": [order.id]}, follow=True)
+
+    for action in ("mark_processing", "mark_packed"):
+        client.post(url, {
+            "action": action,
+            "_selected_action": [order.id],
+        }, follow=True)
+
+    # Open the shipment confirmation form.
+    response = client.post(url, {
+        "action": "mark_shipped",
+        "_selected_action": [order.id],
+    })
+
+    assert response.status_code == 200
+
+    order.refresh_from_db()
+    assert order.status == "PACKED"
+    assert not order.shipments.exists()
+
+    # Prepare warehouse ID and form prefix.
+    warehouse_id = catalog["warehouse"].id
+    prefix = f"{order.id}-{warehouse_id}"
+
+    # Confirm shipment.
+    client.post(url, {
+        "action": "mark_shipped",
+        "_selected_action": [order.id],
+        "confirm": "Confirm shipment",
+        f"{prefix}-warehouse_id": warehouse_id,
+        f"{prefix}-carrier": "DHL",
+        f"{prefix}-tracking_number": "DHL123456",
+    }, follow=True)
+
     order.refresh_from_db()
     assert order.status == "SHIPPED"
+
+    # Verify that the shipment was created.
+    shipment = Shipment.objects.get(order=order)
+
+    assert shipment.warehouse_id == warehouse_id
+    assert shipment.carrier == "DHL"
+    assert shipment.tracking_number == "DHL123456"
+    assert shipment.status == Shipment.Status.IN_TRANSIT
 
 
 def test_api_add_item_validates_input_and_stock(catalog, customer):
@@ -85,10 +129,13 @@ def test_return_requests_are_owner_scoped(catalog, customer, staff):
                                     unit_price=1, unit_cost=1, tax_rate=21)
     api = APIClient()
     api.force_authenticate(customer)
-    assert api.post("/api/sales/returns/", {"order_item": item.id, "quantity": 1, "reason": "DEFECTIVE"}).status_code == 400
+    assert api.post("/api/sales/returns/",
+                    {"order_item": item.id, "quantity": 1, "reason": "DEFECTIVE"}).status_code == 400
     api.force_authenticate(other)
-    assert api.post("/api/sales/returns/", {"order_item": item.id, "quantity": 5, "reason": "DEFECTIVE"}).status_code == 400
-    created = api.post("/api/sales/returns/", {"order_item": item.id, "quantity": 1, "reason": "DEFECTIVE", "refund_amount": 999})
+    assert api.post("/api/sales/returns/",
+                    {"order_item": item.id, "quantity": 5, "reason": "DEFECTIVE"}).status_code == 400
+    created = api.post("/api/sales/returns/",
+                       {"order_item": item.id, "quantity": 1, "reason": "DEFECTIVE", "refund_amount": 999})
     assert created.status_code == 201 and Decimal(created.json()["refund_amount"]) == 0  # read-only for customers
     assert ReturnRequest.objects.count() == 1
     api.force_authenticate(customer)

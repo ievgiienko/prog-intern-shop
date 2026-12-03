@@ -12,7 +12,7 @@ from catalog.models import ProductVariant
 from operations.models import Inventory
 from operations.services import release, reserve, ship
 
-from .models import Cart, CartItem, Discount, Order, OrderHistory, OrderItem, Payment, DiscountRedemption
+from .models import Cart, CartItem, Discount, Order, OrderHistory, OrderItem, Payment, DiscountRedemption, Shipment
 from .payments import OutcomeGateway, get_gateway
 
 TRANSITIONS = {
@@ -513,9 +513,80 @@ def checkout(cart, shipping=None):
 
     return order
 
+# Отримати унікальні індетифікатори складів виконання для замовлення
+# Використовувати склад замовленням замовченням, якщо для товару не вказано склад
+
+def get_fulfilling_warehouse_ids(order):
+    """Return unique warehouse IDs used to fulfil the order."""
+    warehouse_ids = set()
+
+    for item in order.items.all():
+        warehouse_id = item.warehouse_id or order.warehouse_id
+
+        if warehouse_id is None:
+            raise ValidationError(
+                "Order item has no fulfilment warehouse."
+            )
+
+        warehouse_ids.add(warehouse_id)
+
+    if not warehouse_ids:
+        raise ValidationError("Order has no items.")
+
+    return sorted(warehouse_ids)
+
+# Create one shipment per fulfilling warehouse.
+def _create_shipments(order, shipments=None):
+    warehouse_ids = get_fulfilling_warehouse_ids(order)
+    shipment_data = {}
+    now = timezone.now()
+
+    # Validate shipment details for each warehouse.
+    for data in shipments or []:
+        warehouse_id = data["warehouse_id"]
+
+        if warehouse_id not in warehouse_ids:
+            raise ValidationError(
+                "Warehouse does not belong to this order."
+            )
+
+        if warehouse_id in shipment_data:
+            raise ValidationError(
+                "Duplicate shipment warehouse."
+            )
+
+        shipment_data[warehouse_id] = data
+
+    # Create a shipment for each fulfilling warehouse.
+    for warehouse_id in warehouse_ids:
+        data = shipment_data.get(warehouse_id, {})
+
+        Shipment.objects.create(
+            order=order,
+            warehouse_id=warehouse_id,
+            carrier=data.get("carrier") or "UNKNOWN",
+            tracking_number=data.get("tracking_number", ""),
+            status=Shipment.Status.IN_TRANSIT,
+            destination_country_code=order.shipping_country_code,
+            destination_city=order.shipping_city,
+            currency=order.currency,
+            created_at=now,
+            shipped_at=now,
+        )
+
+# Mark all order shipments as delivered.
+def _deliver_shipments(order):
+    order.shipments.all().update(
+        status=Shipment.Status.DELIVERED,
+        delivered_at=timezone.now(),
+    )
+
 
 @transaction.atomic
-def transition(order, new_status, note=""):
+def transition(order, new_status, note="", shipments=None):
+    # Lock the order to prevent concurrent status transitions.
+    Order.objects.select_for_update().get(pk=order.pk)
+    order.refresh_from_db()
     old = order.status
 
     if new_status not in TRANSITIONS.get(old, set()):
@@ -551,8 +622,27 @@ def transition(order, new_status, note=""):
                 str(order.id),
             )
 
+        # Create shipments for all fulfilling warehouses.
+        _create_shipments(order, shipments)
+
+    # Update shipment status when the order is delivered.
+    if new_status == "DELIVERED":
+        _deliver_shipments(order)
+
     order.status = new_status
-    order.save(update_fields=["status", "updated_at"])
+    update_fields = ["status", "updated_at"]
+
+    # Record the order shipment timestamp.
+    if new_status == "SHIPPED":
+        order.shipped_at = timezone.now()
+        update_fields.append("shipped_at")
+
+    # Record the order delivery timestamp.
+    if new_status == "DELIVERED":
+        order.delivered_at = timezone.now()
+        update_fields.append("delivered_at")
+
+    order.save(update_fields=update_fields)
 
     OrderHistory.objects.create(
         order=order,

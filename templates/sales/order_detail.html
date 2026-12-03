@@ -46,6 +46,36 @@
       <tbody>{% for i in order.items.all %}<tr><td><strong>{{ i.product_name }}</strong><br><small class="muted">{{ i.variant.name }} · {{ i.sku }}</small></td><td>{{ i.quantity }}</td><td>{{ CURRENCY }}{{ i.unit_price|money }}</td><td>{{ CURRENCY }}{{ i.line_total|money }}</td><td>{{ i.warehouse.code|default:"—" }}</td></tr>{% endfor %}</tbody>
     </table></div>
 
+        {% with shipments=order.shipments.all %}
+    {% if shipments %}
+    <h2>Shipments</h2>
+
+    <div class="table-wrap">
+      <table class="table">
+        <thead>
+          <tr>
+            <th>Warehouse</th>
+            <th>Carrier</th>
+            <th>Tracking number</th>
+            <th>Status</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for shipment in shipments %}
+          <tr>
+            <td>{{ shipment.warehouse.code|default:"Not specified" }}</td>
+            <td>{{ shipment.carrier }}</td>
+            <td>{{ shipment.tracking_number|default:"Not available yet" }}</td>
+            <td>{{ shipment.get_status_display }}</td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+
+    {% endif %}
+    {% endwith %}
+
     <h2>Timeline</h2>
     <ol class="timeline">
       {% for h in order.history.all %}<li><span class="muted">{{ h.created_at|date:"j M Y H:i" }}</span> {{ h.from_status|default:"—" }} → <strong>{{ h.to_status }}</strong>{% if h.note %} <em class="muted">{{ h.note }}</em>{% endif %}</li>{% endfor %}

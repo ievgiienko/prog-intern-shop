@@ -135,7 +135,13 @@ class OrderViewSet(OwnedMixin, viewsets.ReadOnlyModelViewSet):
             raise PermissionDenied("Staff role required")
         data = TransitionSerializer(data=request.data)
         data.is_valid(raise_exception=True)
-        order = transition(self.get_object(), data.validated_data["status"], note=data.validated_data["note"])
+        # Pass validated shipment details to the service layer.
+        order = transition(
+            self.get_object(),
+            data.validated_data["status"],
+            note=data.validated_data["note"],
+            shipments=data.validated_data.get("shipments"),
+        )
         return response.Response(OrderSerializer(order, context=self.get_serializer_context()).data)
 
     @decorators.action(detail=True, methods=["post"])

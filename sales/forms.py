@@ -14,7 +14,8 @@ class UpdateCartItemForm(forms.Form):
 
 
 class DiscountForm(forms.Form):
-    code = forms.CharField(max_length=40, required=False, widget=forms.TextInput(attrs={"placeholder": "Discount code"}))
+    code = forms.CharField(max_length=40, required=False,
+                           widget=forms.TextInput(attrs={"placeholder": "Discount code"}))
 
 
 class CheckoutForm(forms.Form):
@@ -37,7 +38,8 @@ class CardPaymentForm(forms.Form):
                                                            "placeholder": "4242 4242 4242 4242"}))
     expiry = forms.CharField(label="Expiry (MM/YY)", max_length=5,
                              widget=forms.TextInput(attrs={"placeholder": "12/30", "autocomplete": "cc-exp"}))
-    cvc = forms.CharField(label="CVC", max_length=4, widget=forms.TextInput(attrs={"inputmode": "numeric", "autocomplete": "cc-csc"}))
+    cvc = forms.CharField(label="CVC", max_length=4,
+                          widget=forms.TextInput(attrs={"inputmode": "numeric", "autocomplete": "cc-csc"}))
 
     def clean_number(self):
         digits = "".join(ch for ch in self.cleaned_data["number"] if ch.isdigit())
@@ -65,3 +67,23 @@ class CardPaymentForm(forms.Form):
         if not cvc.isdigit() or len(cvc) not in (3, 4):
             raise forms.ValidationError("CVC must be 3 or 4 digits.")
         return cvc
+
+
+# Collect carrier and tracking details for a shipment.
+class ShipmentForm(forms.Form):
+    warehouse_id = forms.IntegerField(
+        min_value=1,
+        widget=forms.HiddenInput()
+    )
+
+    carrier = forms.CharField(
+        label="Carrier",
+        max_length=40,
+        required=True,
+    )
+
+    tracking_number = forms.CharField(
+        label="Tracking number",
+        max_length=60,
+        required=False,
+    )

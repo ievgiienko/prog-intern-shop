@@ -1,10 +1,12 @@
 from django.contrib import admin, messages
 from django.db.models import Count
 from rest_framework.exceptions import ValidationError
+from django.template.response import TemplateResponse
+from .forms import ShipmentForm
 
 from .models import (Cart, CartItem, Discount, DiscountRedemption, Order, OrderHistory, OrderItem,
                      Payment, Refund, ReturnRequest, Shipment, Subscription, SubscriptionEvent)
-from .services import transition
+from .services import get_fulfilling_warehouse_ids, transition
 
 
 class OrderItemInline(admin.TabularInline):
@@ -93,7 +95,8 @@ class OrderAdmin(admin.ModelAdmin):
                 transition(order, status, note=f"{label} via admin by {request.user.username}")
                 done += 1
             except ValidationError as exc:
-                failed.append(f"#{order.id}: {exc.detail if isinstance(exc.detail, str) else ' '.join(map(str, exc.detail))}")
+                failed.append(
+                    f"#{order.id}: {exc.detail if isinstance(exc.detail, str) else ' '.join(map(str, exc.detail))}")
         if done:
             self.message_user(request, f"{done} order(s) moved to {status}.", messages.SUCCESS)
         for line in failed:
@@ -107,9 +110,107 @@ class OrderAdmin(admin.ModelAdmin):
     def mark_packed(self, request, queryset):
         self._transition(request, queryset, "PACKED", "Packed")
 
-    @admin.action(description="Mark as SHIPPED (deducts stock)")
+    @admin.action(
+        description="Mark as SHIPPED (deducts stock)",
+        permissions=["change"],
+    )
     def mark_shipped(self, request, queryset):
-        self._transition(request, queryset, "SHIPPED", "Shipped")
+        orders = []
+        entries = []
+        confirmed = "confirm" in request.POST
+
+        # Prepare a shipment form for each fulfilling warehouse.
+        for order in queryset:
+            if not self.has_change_permission(request, order):
+                continue
+
+            if order.status != Order.Status.PACKED:
+                self.message_user(
+                    request,
+                    f"Order #{order.id} is not PACKED.",
+                    messages.WARNING,
+                )
+                continue
+
+            try:
+                warehouse_ids = get_fulfilling_warehouse_ids(order)
+            except ValidationError as exc:
+                self.message_user(request, str(exc), messages.WARNING)
+                continue
+
+            orders.append(order)
+
+            for warehouse_id in warehouse_ids:
+                form = ShipmentForm(
+                    data=request.POST if confirmed else None,
+                    prefix=f"{order.id}-{warehouse_id}",
+                    initial={"warehouse_id": warehouse_id},
+                )
+
+                entries.append({
+                    "order": order,
+                    "warehouse_id": warehouse_id,
+                    "form": form,
+                })
+
+        if not orders:
+            return None
+
+        # Validate all shipment forms before changing order statuses.
+        if confirmed:
+            valid = True
+
+            for entry in entries:
+                form = entry["form"]
+
+                if not form.is_valid():
+                    valid = False
+                elif form.cleaned_data["warehouse_id"] != entry["warehouse_id"]:
+                    form.add_error(None, "Invalid warehouse.")
+                    valid = False
+
+            if valid:
+                for order in orders:
+                    shipments = [
+                        entry["form"].cleaned_data
+                        for entry in entries
+                        if entry["order"].id == order.id
+                    ]
+
+                    try:
+                        transition(
+                            order,
+                            Order.Status.SHIPPED,
+                            note=f"Shipped via admin by {request.user.username}",
+                            shipments=shipments,
+                        )
+
+                        self.message_user(
+                            request,
+                            f"Order #{order.id} shipped.",
+                            messages.SUCCESS,
+                        )
+
+                    except ValidationError as exc:
+                        self.message_user(
+                            request,
+                            f"Order #{order.id}: {exc}",
+                            messages.WARNING,
+                        )
+
+                return None
+
+        # Display the intermediate shipment form.
+        return TemplateResponse(
+            request,
+            "admin/sales/ship_orders.html",
+            {
+                **self.admin_site.each_context(request),
+                "opts": self.model._meta,
+                "orders": orders,
+                "entries": entries,
+            },
+        )
 
     @admin.action(description="Mark as DELIVERED")
     def mark_delivered(self, request, queryset):
