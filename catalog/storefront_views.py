@@ -17,6 +17,8 @@ from .content import BREW_METHODS, COFFEE_FAQ, EQUIPMENT_FAQ, HOME_FAQ, SHIPPING
 from .forms import NewsletterForm, ReviewForm
 from .models import live_category_counts, Category, Product, Review
 
+from operations.tracking import track
+
 SORT_OPTIONS = {
     "featured": ("Featured", ["-featured", "-created_at", "-id"]),
     "newest": ("Newest", ["-created_at", "-id"]),
@@ -176,6 +178,8 @@ def product_list(request, category_slug=None):
 
     paginator = Paginator(products, settings.STOREFRONT_PAGE_SIZE)
     page = paginator.get_page(params.get("page"))
+    if query and not params.get("page"):  # paging through the same results is not a new search
+        track("SEARCH_PERFORMED", search_term=query[:120], results_count=paginator.count)
     querystring = params.copy()
     querystring.pop("page", None)
 
@@ -232,6 +236,8 @@ def product_detail(request, slug):
         Product.objects.select_related("brand", "category").prefetch_related("images", "variants__inventory"), slug=slug)
     if not product.is_visible and not request.user.is_staff:
         raise Http404("Product not available")
+    if product.is_visible:  # a staff preview of a hidden product is not a customer view
+        track("PRODUCT_VIEWED", product=product)
     variants = [v for v in product.variants.all() if v.active]
     reviews = product.reviews.filter(status=Review.Status.APPROVED).select_related("customer")
     rating = reviews.aggregate(avg=Avg("rating"), n=Count("id"))

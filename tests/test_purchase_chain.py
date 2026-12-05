@@ -14,7 +14,8 @@ pytestmark = pytest.mark.django_db
 CARD = {"holder": "Guest Buyer", "number": "4242424242424242", "expiry": "12/39", "cvc": "123"}
 SHIPPING = {"shipping_name": "Guest Buyer", "contact_email": "guest@example.test", "shipping_address": "Calle 1",
             "shipping_city": "Madrid", "shipping_postal_code": "28001", "shipping_country": "Spain"}
-CHAIN = ["ADD_TO_CART", "CHECKOUT_STARTED", "PAYMENT_SUBMITTED", "PURCHASE_COMPLETED"]
+CHAIN = ["SESSION_STARTED", "ADD_TO_CART", "CHECKOUT_STARTED", "PAYMENT_SUBMITTED", "PURCHASE_COMPLETED"]
+UNPAID_CHAIN = CHAIN[:-1]  # everything up to a payment attempt that did not succeed
 
 
 def _variant():
@@ -68,13 +69,13 @@ def test_order_and_events_share_the_attribution(client, catalog):
 def test_declined_payment_is_submitted_but_not_completed(client, catalog):
     order = _checkout(client)
     services.charge(order, card={}, gateway=OutcomeGateway(False))
-    assert _kinds(order.session_id) == ["ADD_TO_CART", "CHECKOUT_STARTED", "PAYMENT_SUBMITTED"]
+    assert _kinds(order.session_id) == UNPAID_CHAIN
 
 
 def test_settlement_without_a_request_still_joins_the_session(client, catalog):
     order = _checkout(client)
     services.pay(order, True)  # what a webhook or a job does: no request, no cookies
-    assert _kinds(order.session_id)[-2:] == ["PAYMENT_SUBMITTED", "PURCHASE_COMPLETED"]
+    assert _kinds(order.session_id) == CHAIN
 
 
 def test_order_created_outside_a_request_leaves_no_events(catalog, customer):

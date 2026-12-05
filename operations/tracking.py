@@ -13,6 +13,8 @@ ATTRIBUTION_KEY = "analytics_attr"
 UTM_LIMITS = {"utm_source": 40, "utm_medium": 40, "utm_campaign": 100, "utm_content": 100}
 SEARCH_ENGINES = ("google.", "bing.", "duckduckgo.", "yahoo.", "ecosia.")
 _context = contextvars.ContextVar("analytics_context", default=None)
+STARTED_KEY = "analytics_started"
+UNTRACKED_PREFIXES = ("/admin/", "/api/", "/static/", "/media/")
 
 
 def current_context() -> dict | None:
@@ -79,11 +81,24 @@ class AnalyticsMiddleware:
         self.get_response = get_response
 
     def __call__(self, request):
-        token = _context.set(self._build(request))
+        ctx = self._build(request)
+        token = _context.set(ctx)
         try:
+            if ctx:
+                self._record_session_start(request)
             return self.get_response(request)
         finally:
             _context.reset(token)
+
+    def _record_session_start(self, request):
+        """One SESSION_STARTED per visitor, on the first page they actually see (not API, admin or media)."""
+        try:
+            if (request.method == "GET" and not request.path.startswith(UNTRACKED_PREFIXES)
+                    and not request.session.get(STARTED_KEY)):
+                request.session[STARTED_KEY] = True
+                track("SESSION_STARTED")
+        except Exception:
+            logger.exception("Could not record session start")
 
     def _build(self, request):
         try:
