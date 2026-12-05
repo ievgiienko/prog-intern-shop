@@ -86,7 +86,7 @@ class AnalyticsMiddleware:
             _context.reset(token)
 
     def _build(self, request):
-        try:  # tracking must never break a page
+        try:
             sid = request.session.get(SESSION_KEY)
             is_new = sid is None
             if is_new:
@@ -114,3 +114,32 @@ def track(kind, **fields):
         utm_campaign=attr["utm_campaign"], channel_group=attr["channel_group"],
         referrer_domain=attr["referrer_domain"], landing_page=attr["landing_page"],
         campaign_id=attr.get("campaign_id"), **fields)
+
+
+def order_fields():
+    """Tracking columns for a new Order, taken from the request being served (empty outside a request)."""
+    ctx = current_context()
+    if not ctx:
+        return {}
+    attr = ctx["attribution"]
+    return {
+        "session_id": ctx["session_id"], "device": ctx["device"], "browser": ctx["browser"], "os": ctx["os"],
+        "utm_source": attr["utm_source"], "utm_medium": attr["utm_medium"],
+        "utm_campaign": attr["utm_campaign"], "utm_content": attr["utm_content"],
+        "referrer_domain": attr["referrer_domain"], "landing_page": attr["landing_page"],
+        "channel_group": attr["channel_group"], "campaign_id": attr.get("campaign_id"),
+    }
+
+
+def track_order(kind, order, **fields):
+    """Event about an order. Reads the session from the order itself, so it also works without a request
+    (payment webhooks, jobs). Generated orders and orders without a session never produce real events."""
+    if not order.session_id or order.is_test_data:
+        return None
+    return record_event(
+        kind, session_id=order.session_id, customer_id=order.customer_id,
+        device=order.device, browser=order.browser, os=order.os, value=order.total,
+        source=(order.utm_source or order.referrer_domain or "direct")[:40], medium=order.utm_medium,
+        utm_campaign=order.utm_campaign, channel_group=order.channel_group,
+        referrer_domain=order.referrer_domain, landing_page=order.landing_page,
+        campaign_id=order.campaign_id, **fields)

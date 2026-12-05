@@ -11,7 +11,7 @@ from rest_framework.exceptions import ValidationError
 from catalog.models import ProductVariant
 from operations.models import Inventory
 from operations.services import release, reserve, ship
-from operations.tracking import track as track_event
+from operations.tracking import order_fields, track_order, track as track_event
 
 from .models import Cart, CartItem, Discount, Order, OrderHistory, OrderItem, Payment, DiscountRedemption
 from .payments import OutcomeGateway, get_gateway
@@ -467,6 +467,7 @@ def checkout(cart, shipping=None):
         discount=discount,
         coupon_code=discount.code if discount else "",
         **{k: shipping.get(k, "") for k in SHIPPING_FIELDS},
+        **order_fields(),
     )
 
     for item, warehouse_id, quantity in plan:
@@ -529,6 +530,8 @@ def checkout(cart, shipping=None):
         update_fields=["active", "customer", "updated_at"]
     )
 
+    track_order("CHECKOUT_STARTED", order)
+
     return order
 
 
@@ -580,6 +583,7 @@ def transition(order, new_status, note=""):
     )
 
     if new_status == "PAID":
+        track_order("PURCHASE_COMPLETED", order)
         from .tasks import send_order_confirmation
 
         transaction.on_commit(
@@ -598,6 +602,7 @@ def charge(order, card, gateway=None):
     result = gateway.charge(order, card)
     payment = Payment.objects.create(order=order, amount=order.total, status=result.status, reference=result.reference,
                                      gateway=gateway.name, card_last4=result.card_last4, message=result.message)
+    track_order("PAYMENT_SUBMITTED", order)
     if result.succeeded:
         transition(order, "PAID", note=f"Payment {payment.reference[:12]} via {gateway.name}")
     else:
