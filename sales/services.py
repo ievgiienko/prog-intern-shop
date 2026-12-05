@@ -122,6 +122,13 @@ def add_to_cart(cart, variant, quantity=1, replace=False, track=True):
     return item
 
 
+def remove_from_cart(item):
+    """Delete a cart line and record the removal."""
+    variant, quantity = item.variant, item.quantity
+    item.delete()
+    _track_quantity_change(variant, quantity, 0)
+
+
 def discount_is_applicable(discount, subtotal, customer=None, now=None):
     """
     Check all customer-independent and customer-dependent discount rules.

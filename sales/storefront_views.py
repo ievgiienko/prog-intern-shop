@@ -82,7 +82,7 @@ def cart_update(request):
         item = _own_item(request, form.cleaned_data["item"])
         quantity = form.cleaned_data["quantity"]
         if quantity == 0:
-            item.delete()
+            services.remove_from_cart(item)
             messages.info(request, "Item removed.")
         else:
             try:
@@ -97,7 +97,7 @@ def cart_update(request):
 
 @require_POST
 def cart_remove(request, item_id):
-    _own_item(request, item_id).delete()
+    services.remove_from_cart(_own_item(request, item_id))
     messages.info(request, "Item removed from your cart.")
     return redirect("cart_detail")
 
