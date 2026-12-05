@@ -11,6 +11,7 @@ from rest_framework.exceptions import ValidationError
 from catalog.models import ProductVariant
 from operations.models import Inventory
 from operations.services import release, reserve, ship
+from operations.tracking import order_fields, track_order, track as track_event
 
 from .models import Cart, CartItem, Discount, Order, OrderHistory, OrderItem, Payment, DiscountRedemption
 from .payments import OutcomeGateway, get_gateway
@@ -76,12 +77,12 @@ def merge_session_cart(request, user):
     target = get_active_cart(user)
     for item in guest.items.all():
         try:
-            add_to_cart(target, item.variant, item.quantity)
+            add_to_cart(target, item.variant, item.quantity, track=False)
         except ValidationError:
             existing = target.items.filter(variant=item.variant).first()
             available = item.variant.available_quantity
             if available > 0 and (existing is None or existing.quantity < available):
-                add_to_cart(target, item.variant, available, replace=True)
+                add_to_cart(target, item.variant, available, replace=True, track=False)
     if guest.discount_id and not target.discount_id:
         target.discount_id = guest.discount_id
         target.save(update_fields=["discount", "updated_at"])
@@ -89,8 +90,15 @@ def merge_session_cart(request, user):
     return target
 
 
+def _track_quantity_change(variant, before, after):
+    delta = after - before
+    if delta:
+        track_event("ADD_TO_CART" if delta > 0 else "REMOVE_FROM_CART",
+                    product=variant.product, variant=variant, quantity=abs(delta))
+
+
 @transaction.atomic
-def add_to_cart(cart, variant, quantity=1, replace=False):
+def add_to_cart(cart, variant, quantity=1, replace=False, track=True):
     """Add (or set) a variant quantity after checking it is purchasable and available somewhere."""
     quantity = int(quantity)
     if quantity < 1:
@@ -101,6 +109,7 @@ def add_to_cart(cart, variant, quantity=1, replace=False):
         raise ValidationError("This product is not available for purchase")
     item, created = CartItem.objects.select_for_update().get_or_create(
         cart=cart, variant=variant, defaults={"quantity": quantity})
+    previous = 0 if created else item.quantity
     if not created:
         item.quantity = quantity if replace else item.quantity + quantity
     if item.quantity > variant.available_quantity:
@@ -108,7 +117,16 @@ def add_to_cart(cart, variant, quantity=1, replace=False):
     item.full_clean()
     item.save()
     cart.save(update_fields=["updated_at"])
+    if track:
+        _track_quantity_change(variant, previous, item.quantity)
     return item
+
+
+def remove_from_cart(item):
+    """Delete a cart line and record the removal."""
+    variant, quantity = item.variant, item.quantity
+    item.delete()
+    _track_quantity_change(variant, quantity, 0)
 
 
 def discount_is_applicable(discount, subtotal, customer=None, now=None):
@@ -449,6 +467,7 @@ def checkout(cart, shipping=None):
         discount=discount,
         coupon_code=discount.code if discount else "",
         **{k: shipping.get(k, "") for k in SHIPPING_FIELDS},
+        **order_fields(),
     )
 
     for item, warehouse_id, quantity in plan:
@@ -511,6 +530,8 @@ def checkout(cart, shipping=None):
         update_fields=["active", "customer", "updated_at"]
     )
 
+    track_order("CHECKOUT_STARTED", order)
+
     return order
 
 
@@ -562,6 +583,7 @@ def transition(order, new_status, note=""):
     )
 
     if new_status == "PAID":
+        track_order("PURCHASE_COMPLETED", order)
         from .tasks import send_order_confirmation
 
         transaction.on_commit(
@@ -580,6 +602,7 @@ def charge(order, card, gateway=None):
     result = gateway.charge(order, card)
     payment = Payment.objects.create(order=order, amount=order.total, status=result.status, reference=result.reference,
                                      gateway=gateway.name, card_last4=result.card_last4, message=result.message)
+    track_order("PAYMENT_SUBMITTED", order)
     if result.succeeded:
         transition(order, "PAID", note=f"Payment {payment.reference[:12]} via {gateway.name}")
     else:

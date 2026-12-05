@@ -13,7 +13,7 @@ from .serializers import (AddItemSerializer, CartSerializer, CheckoutSerializer,
                           DiscountRedemptionSerializer, DiscountSerializer, OrderHistorySerializer, OrderItemSerializer,
                           OrderSerializer, PaySerializer, PaymentSerializer, RefundSerializer, RemoveItemSerializer,
                           ReturnSerializer, ShipmentSerializer, SubscriptionSerializer, TransitionSerializer)
-from .services import add_to_cart, apply_discount_code, charge, checkout, pay, transition
+from .services import add_to_cart, apply_discount_code, charge, checkout, pay, transition, remove_from_cart
 
 
 class OwnedMixin:
@@ -63,7 +63,10 @@ class CartViewSet(OwnedMixin, viewsets.ModelViewSet):
         cart = self.get_object()
         data = RemoveItemSerializer(data=request.data)
         data.is_valid(raise_exception=True)
-        CartItem.objects.filter(cart=cart, variant=data.validated_data["variant"]).delete()
+        item = CartItem.objects.select_related("variant__product").filter(
+            cart=cart, variant=data.validated_data["variant"]).first()
+        if item is not None:
+            remove_from_cart(item)
         return self._respond(cart)
 
     @decorators.action(detail=True, methods=["post"], serializer_class=DiscountCodeSerializer)
