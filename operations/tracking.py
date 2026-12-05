@@ -1,16 +1,22 @@
 import contextvars
 import logging
 import uuid
+from urllib.parse import urlparse
 
 from .events import record_event
+from .models import Campaign
 
 logger = logging.getLogger(__name__)
 
 SESSION_KEY = "analytics_sid"
+ATTRIBUTION_KEY = "analytics_attr"
+UTM_LIMITS = {"utm_source": 40, "utm_medium": 40, "utm_campaign": 100, "utm_content": 100}
+SEARCH_ENGINES = ("google.", "bing.", "duckduckgo.", "yahoo.", "ecosia.")
 _context = contextvars.ContextVar("analytics_context", default=None)
 
 
 def current_context() -> dict | None:
+    """Tracking context of the request being served, or None outside a request."""
     return _context.get()
 
 
@@ -33,6 +39,41 @@ def parse_user_agent(ua):
     }
 
 
+def classify_channel(medium, referrer_domain):
+    medium = (medium or "").lower()
+    if medium in ("cpc", "ppc", "paid_search"):
+        return "Paid Search"
+    if medium in ("paid_social", "paidsocial", "social_paid"):
+        return "Paid Social"
+    if medium == "email":
+        return "Email"
+    if referrer_domain:
+        return "Organic" if any(engine in referrer_domain for engine in SEARCH_ENGINES) else "Referral"
+    return "Direct"
+
+
+def _referrer_domain(request):
+    host = urlparse(request.META.get("HTTP_REFERER", "")).hostname or ""
+    own_host = request.get_host().split(":")[0]
+    return host[:120] if host and host != own_host else ""
+
+
+def _attribution(request):
+    """Last-touch attribution kept in the session: new UTM parameters replace it, otherwise the first visit decides."""
+    stored = request.session.get(ATTRIBUTION_KEY)
+    utm = {name: request.GET.get(name, "").strip()[:limit] for name, limit in UTM_LIMITS.items()}
+    if stored and not any(utm.values()):
+        return stored
+    referrer = _referrer_domain(request)
+    campaign_id = None
+    if utm["utm_campaign"]:
+        campaign_id = Campaign.objects.filter(utm_campaign=utm["utm_campaign"]).values_list("id", flat=True).first()
+    attribution = {**utm, "referrer_domain": referrer, "landing_page": request.path[:200],
+                   "channel_group": classify_channel(utm["utm_medium"], referrer), "campaign_id": campaign_id}
+    request.session[ATTRIBUTION_KEY] = attribution
+    return attribution
+
+
 class AnalyticsMiddleware:
     def __init__(self, get_response):
         self.get_response = get_response
@@ -45,7 +86,7 @@ class AnalyticsMiddleware:
             _context.reset(token)
 
     def _build(self, request):
-        try:
+        try:  # tracking must never break a page
             sid = request.session.get(SESSION_KEY)
             is_new = sid is None
             if is_new:
@@ -53,6 +94,7 @@ class AnalyticsMiddleware:
             user = getattr(request, "user", None)
             customer_id = user.pk if user is not None and user.is_authenticated else None
             return {"session_id": sid, "is_new_session": is_new, "customer_id": customer_id,
+                    "attribution": _attribution(request),
                     **parse_user_agent(request.META.get("HTTP_USER_AGENT", ""))}
         except Exception:
             logger.exception("Could not build analytics context")
@@ -60,9 +102,15 @@ class AnalyticsMiddleware:
 
 
 def track(kind, **fields):
+    """Record a real event for the request being served; no request context means no event."""
     ctx = current_context()
     if not ctx:
         return None
+    attr = ctx["attribution"]
     return record_event(
         kind, session_id=ctx["session_id"], customer_id=ctx.get("customer_id"),
-        device=ctx["device"], browser=ctx["browser"], os=ctx["os"], is_bot=ctx["is_bot"], **fields)
+        device=ctx["device"], browser=ctx["browser"], os=ctx["os"], is_bot=ctx["is_bot"],
+        source=(attr["utm_source"] or attr["referrer_domain"] or "direct")[:40], medium=attr["utm_medium"],
+        utm_campaign=attr["utm_campaign"], channel_group=attr["channel_group"],
+        referrer_domain=attr["referrer_domain"], landing_page=attr["landing_page"],
+        campaign_id=attr.get("campaign_id"), **fields)
