@@ -62,3 +62,13 @@ def test_login_merge_does_not_record_phantom_adds(client, catalog, customer):
 def test_no_request_means_no_event(catalog, customer):
     services.add_to_cart(Cart.objects.create(customer=customer), _variant(catalog), 1)
     assert ProductEvent.objects.count() == 0
+
+
+def test_api_remove_item_records_a_removal(client, catalog, customer):
+    client.force_login(customer)
+    cart = Cart.objects.create(customer=customer)
+    services.add_to_cart(cart, _variant(catalog), 2)  # no request context, so no event here
+    response = client.post(f"/api/sales/carts/{cart.id}/remove_item/", {"variant": _variant(catalog).id})
+    assert response.status_code == 200 and not cart.items.exists()
+    (event,) = _events("REMOVE_FROM_CART")
+    assert event.quantity == 2
