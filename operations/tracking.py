@@ -2,13 +2,15 @@ import contextvars
 import logging
 import uuid
 
+from .events import record_event
+
 logger = logging.getLogger(__name__)
 
 SESSION_KEY = "analytics_sid"
 _context = contextvars.ContextVar("analytics_context", default=None)
 
 
-def current_context():
+def current_context() -> dict | None:
     return _context.get()
 
 
@@ -48,8 +50,19 @@ class AnalyticsMiddleware:
             is_new = sid is None
             if is_new:
                 sid = request.session[SESSION_KEY] = uuid.uuid4().hex
-            return {"session_id": sid, "is_new_session": is_new,
+            user = getattr(request, "user", None)
+            customer_id = user.pk if user is not None and user.is_authenticated else None
+            return {"session_id": sid, "is_new_session": is_new, "customer_id": customer_id,
                     **parse_user_agent(request.META.get("HTTP_USER_AGENT", ""))}
         except Exception:
             logger.exception("Could not build analytics context")
             return None
+
+
+def track(kind, **fields):
+    ctx = current_context()
+    if not ctx:
+        return None
+    return record_event(
+        kind, session_id=ctx["session_id"], customer_id=ctx.get("customer_id"),
+        device=ctx["device"], browser=ctx["browser"], os=ctx["os"], is_bot=ctx["is_bot"], **fields)
