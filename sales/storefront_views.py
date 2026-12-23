@@ -124,6 +124,8 @@ def checkout(request):
     if not totals["items"]:
         messages.info(request, "Your cart is empty.")
         return redirect("product_list")
+    if request.method == "GET":
+        services.record_checkout_view(request, cart, totals)
     user = request.user
     initial = {"shipping_country": "Spain"}
     if user.is_authenticated:

@@ -90,6 +90,17 @@ def merge_session_cart(request, user):
     return target
 
 
+CHECKOUT_VIEWED_KEY = "analytics_checkout_viewed"
+
+
+def record_checkout_view(request, cart, totals):
+    """One CHECKOUT_VIEWED per cart: reloading the form must not inflate the funnel."""
+    if request.session.get(CHECKOUT_VIEWED_KEY) == cart.pk:
+        return
+    if track_event("CHECKOUT_VIEWED", value=totals["total"]):
+        request.session[CHECKOUT_VIEWED_KEY] = cart.pk
+
+
 def _track_quantity_change(variant, before, after):
     delta = after - before
     if delta:

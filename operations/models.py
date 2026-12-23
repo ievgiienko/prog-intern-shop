@@ -100,7 +100,7 @@ class CampaignDailyMetric(models.Model):
 
 
 class ProductEvent(models.Model):
-    class Kind(models.TextChoices): SESSION="SESSION_STARTED"; VIEW="PRODUCT_VIEWED"; SEARCH="SEARCH_PERFORMED"; ADD="ADD_TO_CART"; REMOVE="REMOVE_FROM_CART"; CHECKOUT="CHECKOUT_STARTED"; PAYMENT="PAYMENT_SUBMITTED"; PURCHASE="PURCHASE_COMPLETED"; NEWSLETTER="NEWSLETTER_SIGNUP"; REVIEW="REVIEW_SUBMITTED"
+    class Kind(models.TextChoices): SESSION="SESSION_STARTED"; VIEW="PRODUCT_VIEWED"; SEARCH="SEARCH_PERFORMED"; ADD="ADD_TO_CART"; REMOVE="REMOVE_FROM_CART"; CHECKOUT_VIEW="CHECKOUT_VIEWED"; CHECKOUT="CHECKOUT_STARTED"; PAYMENT="PAYMENT_SUBMITTED"; PURCHASE="PURCHASE_COMPLETED"; NEWSLETTER="NEWSLETTER_SIGNUP"; REVIEW="REVIEW_SUBMITTED"
     kind=models.CharField(max_length=30,choices=Kind.choices,db_index=True); customer=models.ForeignKey("auth.User",null=True,blank=True,on_delete=models.SET_NULL); session_id=models.CharField(max_length=64,db_index=True); product=models.ForeignKey("catalog.Product",null=True,blank=True,on_delete=models.SET_NULL); campaign=models.ForeignKey(Campaign,null=True,blank=True,on_delete=models.SET_NULL); source=models.CharField(max_length=40,default="direct",db_index=True); device=models.CharField(max_length=30,blank=True,db_index=True); country=models.CharField(max_length=80,blank=True); context=models.JSONField(default=dict,blank=True); created_at=models.DateTimeField(db_index=True)
     medium=models.CharField(max_length=40,blank=True); utm_campaign=models.CharField(max_length=100,blank=True); channel_group=models.CharField(max_length=40,blank=True,db_index=True)
     referrer_domain=models.CharField(max_length=120,blank=True); landing_page=models.CharField(max_length=200,blank=True)
