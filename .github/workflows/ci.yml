@@ -10,3 +10,27 @@ jobs:
       - run: pip install -r requirements.txt
       - run: python manage.py check && python manage.py makemigrations --check && pytest
 
+  test-postgres:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_DB: commercelab
+          POSTGRES_USER: commercelab
+          POSTGRES_PASSWORD: commercelab
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U commercelab -d commercelab"
+          --health-interval 2s --health-timeout 3s --health-retries 15
+    env:
+      POSTGRES_DB: commercelab
+      POSTGRES_USER: commercelab
+      POSTGRES_PASSWORD: commercelab
+      POSTGRES_HOST: localhost
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: '3.12'}
+      - run: pip install -r requirements.txt
+      - run: pytest

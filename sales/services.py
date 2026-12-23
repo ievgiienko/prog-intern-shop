@@ -323,6 +323,28 @@ def get_or_create_guest_user(email, name=""):
 # Stock allocation across warehouses
 # ---------------------------------------------------------------------------
 
+
+def _lock_stock(items):
+    """Lock every stock row the cart could draw from, always in (variant, warehouse) order.
+
+    Planning on rows we already hold means the plan cannot go stale before reserve(), and a fixed lock order
+    means two checkouts can never wait for each other's rows (deadlock).
+    """
+    variant_ids = sorted({item.variant_id for item in items})
+    list(
+        Inventory.objects.select_for_update(of=("self",))
+        .filter(variant_id__in=variant_ids, warehouse__active=True)
+        .order_by("variant_id", "warehouse_id")
+        .values_list("id", flat=True)
+    )
+
+
+def _items_in_lock_order(order):
+    """An order's lines in the same (variant, warehouse) order checkout locks stock in, so that cancelling or
+    shipping an order can never deadlock with a checkout or with each other."""
+    return sorted(order.items.all(), key=lambda item: (item.variant_id, item.warehouse_id or order.warehouse_id))
+
+
 def allocate(items):
     """Decide which warehouse ships each line.
 
@@ -447,6 +469,7 @@ def checkout(cart, shipping=None):
 
     tax = tax.quantize(Decimal("0.01"))
 
+    _lock_stock(items)
     plan = allocate(items)
     primary_warehouse = Counter(
         warehouse for _, warehouse, _ in plan
@@ -616,7 +639,7 @@ def transition(order, new_status, note="", shipments=None):
         )
 
     if new_status == "CANCELLED":
-        for item in order.items.all():
+        for item in _items_in_lock_order(order):
             release(
                 item.variant_id,
                 item.warehouse_id or order.warehouse_id,
@@ -634,7 +657,7 @@ def transition(order, new_status, note="", shipments=None):
             )
 
     if new_status == "SHIPPED":
-        for item in order.items.all():
+        for item in _items_in_lock_order(order):
             ship(
                 item.variant_id,
                 item.warehouse_id or order.warehouse_id,
