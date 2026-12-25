@@ -6,7 +6,7 @@ from django.contrib.auth.models import Group, User
 from django.core import mail
 from django.core.exceptions import ValidationError
 from django.urls import reverse
-
+from django.utils import timezone
 from accounts.models import CustomerProfile
 from analytics.generation import GeneratorConfig, TestDataGeneratorService, count_test_data, delete_test_data
 from analytics.models import TestDataBatch
@@ -179,6 +179,39 @@ def test_the_same_seed_reproduces_the_same_dataset(shop):
 
     second = generate(users=15, min_orders_per_user=1, seed=777)
     assert sorted(Order.objects.filter(test_batch=second).values_list("total", "status", "currency")) == signature
+
+def test_the_same_seed_reproduces_dataset_on_different_days(shop, monkeypatch):
+    """The same seed and settings must produce identical orders on different days."""
+
+    # Simulate the first generation date.
+    first_now = dt.datetime(2026, 11, 13, 12, tzinfo=dt.timezone.utc)
+    monkeypatch.setattr(timezone, "now", lambda: first_now)
+
+    first = generate(users=200, min_orders_per_user=1, seed=777)
+
+    # Save the order count, totals, statuses and currencies.
+    first_count = first.counts["orders"]
+    signature = sorted(
+        Order.objects.filter(test_batch=first)
+        .values_list("total", "status", "currency")
+    )
+    assert first_count > 0
+
+    # Remove the first generated dataset.
+    delete_test_data(first)
+
+    # Simulate the second generation date.
+    second_now = dt.datetime(2026, 11, 20, 12, tzinfo=dt.timezone.utc)
+    monkeypatch.setattr(timezone, "now", lambda: second_now)
+
+    second = generate(users=200, min_orders_per_user=1, seed=777)
+
+    # Verify that both datasets are identical.
+    assert second.counts["orders"] == first_count
+    assert sorted(
+        Order.objects.filter(test_batch=second)
+        .values_list("total", "status", "currency")
+    ) == signature
 
 
 def test_a_different_seed_produces_different_data(shop):

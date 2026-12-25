@@ -14,7 +14,7 @@ It is development and demo tooling, not business functionality.
 | Number of users | 1 – 20 000. Quick-pick buttons for 10 / 100 / 500 / 1 000 / 5 000, or type any number. |
 | Minimum / maximum orders per user | Bounds on the per-customer draw. `0` as a minimum leaves part of the base without orders. |
 | Period from / to | Registrations and orders are spread across this window. |
-| Random seed | Same seed plus same settings reproduces the same dataset. Leave empty for a random one. |
+| Random seed | Same seed plus same settings reproduces the same dataset regardless of the run date. Leave empty for a random one. |
 | Include realistic data quality issues | Missing cities, absent UTM tags, inconsistent capitalisation, near-duplicate customers, double-submitted orders. |
 | Generate behavioural events | Sessions, views, add-to-cart and checkout steps. Needed for funnel work. |
 | Generate subscriptions | Recurring plans with renewals, pauses and cancellations. |
@@ -97,7 +97,11 @@ Nothing is drawn uniformly. Order counts per customer follow a long tail, so mos
 twice and a small group buys often. Product popularity decays with rank. Demand follows month, weekday
 and a compounding growth trend, with a handful of spike days. Order status is drawn from a realistic mix
 (roughly 70 % delivered, 11 % cancelled, 10 % returned or refunded, the rest still in flight), adjusted by
-how long ago the order was placed.
+the age of the order at the end of the configured period (`date_to`).
+
+The end of `date_to` is used as a fixed reference time for orders and subscriptions,
+even when the configured period ends in the future. This keeps generation independent
+of the actual run date.
 
 Several patterns are deliberately embedded and are only visible through analysis; they are not named in
 any field or comment. Regenerating with the same seed reproduces them exactly.
