@@ -323,6 +323,28 @@ def get_or_create_guest_user(email, name=""):
 # Stock allocation across warehouses
 # ---------------------------------------------------------------------------
 
+
+def _lock_stock(items):
+    """Lock every stock row the cart could draw from, always in (variant, warehouse) order.
+
+    Planning on rows we already hold means the plan cannot go stale before reserve(), and a fixed lock order
+    means two checkouts can never wait for each other's rows (deadlock).
+    """
+    variant_ids = sorted({item.variant_id for item in items})
+    list(
+        Inventory.objects.select_for_update(of=("self",))
+        .filter(variant_id__in=variant_ids, warehouse__active=True)
+        .order_by("variant_id", "warehouse_id")
+        .values_list("id", flat=True)
+    )
+
+
+def _items_in_lock_order(order):
+    """An order's lines in the same (variant, warehouse) order checkout locks stock in, so that cancelling or
+    shipping an order can never deadlock with a checkout or with each other."""
+    return sorted(order.items.all(), key=lambda item: (item.variant_id, item.warehouse_id or order.warehouse_id))
+
+
 def allocate(items):
     """Decide which warehouse ships each line.
 
@@ -447,6 +469,7 @@ def checkout(cart, shipping=None):
 
     tax = tax.quantize(Decimal("0.01"))
 
+    _lock_stock(items)
     plan = allocate(items)
     primary_warehouse = Counter(
         warehouse for _, warehouse, _ in plan
@@ -616,7 +639,16 @@ def transition(order, new_status, note="", shipments=None):
         )
 
     if new_status == "CANCELLED":
-        for item in order.items.all():
+        # A cancellation restores the campaign quota consumed by this order.
+        # The redemption row remains as historical evidence that the code
+        # was actually used by this order.
+        # Checkout locks the discount row before any stock row, so take them in the same order here.
+        if order.discount_id and order.discount_amount > 0:
+            Discount.objects.filter(pk=order.discount_id).update(
+                times_used=F("times_used") - 1
+            )
+
+        for item in _items_in_lock_order(order):
             release(
                 item.variant_id,
                 item.warehouse_id or order.warehouse_id,
@@ -625,16 +657,8 @@ def transition(order, new_status, note="", shipments=None):
                 str(order.id),
             )
 
-        # A cancellation restores the campaign quota consumed by this order.
-        # The redemption row remains as historical evidence that the code
-        # was actually used by this order.
-        if order.discount_id and order.discount_amount > 0:
-            Discount.objects.filter(pk=order.discount_id).update(
-                times_used=F("times_used") - 1
-            )
-
     if new_status == "SHIPPED":
-        for item in order.items.all():
+        for item in _items_in_lock_order(order):
             ship(
                 item.variant_id,
                 item.warehouse_id or order.warehouse_id,
@@ -728,12 +752,21 @@ def confirm_payment(reference, status, message=""):
     return payment
 
 
-@transaction.atomic
 def expire_unpaid_orders(max_age_hours):
-    """Cancel orders that stayed PENDING_PAYMENT for too long so their reserved stock returns to the shelf."""
+    """Cancel orders that stayed PENDING_PAYMENT for too long so their reserved stock returns to the shelf.
+
+    Each order is cancelled in its own transaction. One shared transaction would keep the stock rows of every
+    cancelled order locked, breaking the (variant, warehouse) lock order and deadlocking with checkouts.
+    """
     cutoff = timezone.now() - timezone.timedelta(hours=max_age_hours)
+    stale = Order.objects.filter(status="PENDING_PAYMENT", created_at__lt=cutoff)
     expired = 0
-    for order in Order.objects.filter(status="PENDING_PAYMENT", created_at__lt=cutoff).select_for_update():
-        transition(order, "CANCELLED", note=f"Payment not received within {max_age_hours}h")
-        expired += 1
+    for order_id in list(stale.order_by("id").values_list("id", flat=True)):
+        with transaction.atomic():
+            # Re-check under the lock: the order may have been paid or cancelled since the list was read.
+            order = stale.select_for_update().filter(pk=order_id).first()
+            if order is None:
+                continue
+            transition(order, "CANCELLED", note=f"Payment not received within {max_age_hours}h")
+            expired += 1
     return expired

@@ -185,6 +185,31 @@ def test_unpaid_orders_expire_and_release_stock(catalog, customer, settings):
     assert Inventory.objects.get(variant=_variant("P1")).reserved == 1
 
 
+def test_an_order_paid_while_the_expiry_job_runs_is_not_cancelled(catalog, customer):
+    from unittest import mock
+    from django.utils import timezone
+    orders = []
+    for _ in range(2):
+        cart = Cart.objects.create(customer=customer)
+        cart.items.create(variant=_variant("P1"), quantity=1)
+        orders.append(services.checkout(cart))
+    Order.objects.update(created_at=timezone.now() - timezone.timedelta(hours=30))
+    first, second = orders
+    real_transition = services.transition
+
+    def cancel_then_pay_the_next_one(*args, **kwargs):
+        result = real_transition(*args, **kwargs)
+        Order.objects.filter(pk=second.pk).update(status="PAID")  # paid after the job had listed it
+        return result
+
+    with mock.patch("sales.services.transition", side_effect=cancel_then_pay_the_next_one):
+        assert services.expire_unpaid_orders(24) == 1
+
+    first.refresh_from_db(); second.refresh_from_db()
+    assert (first.status, second.status) == ("CANCELLED", "PAID")
+    assert Inventory.objects.get(variant=_variant("P1")).reserved == 1
+
+
 def test_cleanup_abandoned_carts(catalog, customer):
     from django.utils import timezone
     from sales.tasks import cleanup_abandoned_carts
