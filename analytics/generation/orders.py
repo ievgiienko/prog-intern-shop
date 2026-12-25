@@ -32,7 +32,11 @@ class OrderBuilder:
         self.pick = picker
         self.batch = batch
         self.tz = timezone.get_current_timezone()
-        self.now = timezone.now()
+        self.now = timezone.make_aware(
+            dt.datetime.combine(config.date_to, dt.time.max),
+            self.tz,
+        )
+
         self.warehouses = list(Warehouse.objects.filter(active=True).order_by("id"))
         self.products = self._load_products()
         self.discounts = list(Discount.objects.filter(active=True))
